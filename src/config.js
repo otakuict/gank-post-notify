@@ -5,6 +5,7 @@ export const CONFIG = Object.freeze({
   profiles: Object.freeze([
     'baemonfan', 'k9kingdata', 'yoichi69', 'sakuradata', 'loveshakedata',
     'keqingdata', 'kdatastudio', 'idolxdata', 'idollove', 'datacoffeeshop',
+    'dubudatamaster', 'girlskpopphoto',
   ]),
   intervalMs: 60_000,
   port: 3005,
