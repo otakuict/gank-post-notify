@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { compareSheetRows, formatSheetNotifications } from '../src/sheets/changes.js';
 import { fetchSheetRows, parseSheetCsv, parseSheetUrl } from '../src/sheets/source.js';
 import { createSheetWatcher } from '../src/sheets/watcher.js';
+import { fetchZerionCards, parseZerionCatalog, ZERION_URL } from '../src/sheets/zerion.js';
 
 const sheetUrl = 'https://docs.google.com/spreadsheets/d/example/edit#gid=123';
 const trades = (csv) => parseSheetCsv(`Trade list\r\nDate,Group,Full Name,Link,Image Count\r\n${csv}`);
@@ -90,6 +91,39 @@ test('matches newly filled sheet cells and reports an unrelated insertion separa
   assert.match(added, /New concert · F · Finn · Studio · 261225/);
 });
 
+test('monitors embedded and public API cards and labels their new and updated entries', async () => {
+  const page = '<script>const RAW=`261224|Artist A|Group A|Studio|20|First event\n'
+    + '261225|Artist B|Group B|Studio|30|Second event`;\nconst SRC=`Pexample\nSexample`.split("\\n");</script>';
+  const oldState = {
+    sets: {
+      b2: { del: true },
+      n201: { n: 'Artist C', st: 'Third event', q: 8 },
+      n202: { n: 'Hidden card', h: true },
+    },
+  };
+  const newState = {
+    sets: { ...oldState.sets, b1: { q: 21 }, n203: { n: 'Artist D', g: 'Group D', q: 9, st: 'Fourth event' } },
+  };
+  const paths = [];
+  const cards = await fetchZerionCards({
+    fetchImpl: async (url, options) => {
+      paths.push(url.pathname);
+      assert.equal(options.redirect, 'error');
+      return url.pathname === '/'
+        ? new Response(page, { headers: { 'Content-Type': 'text/html' } })
+        : new Response(JSON.stringify(newState), { headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  assert.deepEqual(paths, ['/', '/api/state']);
+  assert.deepEqual(cards.map(({ values }) => values.ID), ['1', 'n201', 'n203']);
+  const changes = compareSheetRows(parseZerionCatalog(page, oldState), cards);
+  const [added, updated] = formatSheetNotifications(ZERION_URL, changes, ['zerion'], { cards: true });
+  assert.match(added, /เพิ่มการ์ดใหม่.*\nเจ้าของเว็บ: zerion/);
+  assert.match(added, /Fourth event · Group D · Artist D · 9 รูป\n.*#set=n203/);
+  assert.match(updated, /Photos: 20 → 21/);
+  assert.throws(() => parseZerionCatalog(page, { sets: {} }), /no catalog state/);
+});
+
 test('registers by URL, preserves the baseline on repeat registration, and gates the API', async (t) => {
   const watches = new Map();
   let reads = 0;
@@ -112,16 +146,17 @@ test('registers by URL, preserves the baseline on repeat registration, and gates
         if (!watch.names.includes(name)) watch.names.push(name);
         return watch;
       },
-      list: async () => [...watches.values()],
+      list: async (source) => [...watches.values()].filter((item) => item.source === source),
     },
     fetchRows: async () => {
       reads += 1;
       return [{ number: 2, values: { ID: '1' } }];
     },
+    fetchCatalog: async () => [{ number: 1, values: { ID: 'n1' } }],
   });
   const server = createServer((req, res) => watcher.handle(req, res, (response, code, body) => {
     response.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
-  })).listen(0, '127.0.0.1');
+  }, req.url === '/api/sites')).listen(0, '127.0.0.1');
   t.after(() => { server.closeAllConnections(); server.close(); });
   await once(server, 'listening');
   const endpoint = `http://127.0.0.1:${server.address().port}/api/sheets`;
@@ -139,4 +174,11 @@ test('registers by URL, preserves the baseline on repeat registration, and gates
   assert.equal(report.intervalMinutes, 15);
   assert.equal(report.sheets[0].rowCount, 1);
   assert.deepEqual(report.sheets[0].names, ['json', 'pawmpawm']);
+
+  const sites = endpoint.replace('/api/sheets', '/api/sites');
+  const addSite = (url) => fetch(sites, { method: 'POST', headers, body: JSON.stringify({ url, name: 'zerion' }) });
+  assert.equal((await addSite('https://127.0.0.1/')).status, 400);
+  assert.equal((await addSite(ZERION_URL)).status, 201);
+  const siteReport = await (await fetch(sites, { headers })).json();
+  assert.deepEqual(siteReport.sites.map((site) => site.names), [['zerion']]);
 });

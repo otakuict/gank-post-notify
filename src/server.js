@@ -85,10 +85,10 @@ function isLoopback(address) {
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://localhost');
 
-  if (url.pathname === '/api/sheets') {
+  if (url.pathname === '/api/sheets' || url.pathname === '/api/sites') {
     return sheetWatcher
-      ? sheetWatcher.handle(request, response, sendJson)
-      : sendJson(response, 503, { error: 'Google Sheets watcher is not configured' });
+      ? sheetWatcher.handle(request, response, sendJson, url.pathname === '/api/sites')
+      : sendJson(response, 503, { error: 'Trader watcher is not configured' });
   }
 
   if (request.method === 'GET' && url.pathname === '/health') {

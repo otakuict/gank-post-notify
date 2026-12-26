@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { Pool } from 'pg';
 
 const schema = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
-const fields = `id, url, names, header_row AS "headerRow", jsonb_array_length(snapshot) AS "rowCount",
+const fields = `id, url, names, source, header_row AS "headerRow", jsonb_array_length(snapshot) AS "rowCount",
   created_at AS "createdAt", last_checked_at AS "lastCheckedAt", next_check_at AS "nextCheckAt",
   last_error AS "lastError"`;
 
@@ -43,17 +43,17 @@ export function createSheetStore(databaseUrl) {
         await client.query(schema);
       });
     },
-    async list() {
-      return (await pool.query(`SELECT ${fields} FROM sheet_watches ORDER BY id`)).rows;
+    async list(source) {
+      return (await pool.query(`SELECT ${fields} FROM sheet_watches WHERE source = $1 ORDER BY id`, [source])).rows;
     },
     async find(url) {
       return (await pool.query(`SELECT ${fields} FROM sheet_watches WHERE url = $1`, [url])).rows[0];
     },
-    async register({ url, headerRow, name }, snapshot) {
+    async register({ url, headerRow, name, source }, snapshot) {
       const result = await pool.query(`
-        INSERT INTO sheet_watches (url, header_row, snapshot, names) VALUES ($1, $2, $3, $4)
+        INSERT INTO sheet_watches (url, header_row, snapshot, names, source) VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (url) DO NOTHING RETURNING ${fields}`,
-      [url, headerRow, JSON.stringify(snapshot), name ? [name] : []]);
+      [url, headerRow, JSON.stringify(snapshot), name ? [name] : [], source]);
       return result.rows[0];
     },
     async addName(id, name) {
@@ -71,7 +71,7 @@ export function createSheetStore(databaseUrl) {
     async check(id, inspect) {
       return transaction(async (client) => {
         const { rows: [watch] } = await client.query(`
-          SELECT id, url, names, header_row AS "headerRow", snapshot FROM sheet_watches
+          SELECT id, url, names, source, header_row AS "headerRow", snapshot FROM sheet_watches
           WHERE id = $1 AND next_check_at <= now() FOR UPDATE SKIP LOCKED`, [id]);
         if (!watch) return;
         const result = await inspect(watch);

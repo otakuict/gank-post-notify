@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS sheet_watches (
 CREATE INDEX IF NOT EXISTS sheet_watches_due ON sheet_watches (next_check_at, id);
 
 ALTER TABLE sheet_watches ADD COLUMN IF NOT EXISTS names text[] NOT NULL DEFAULT '{}';
+ALTER TABLE sheet_watches ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'google-sheet';
 DO $$
 BEGIN
     IF EXISTS (
