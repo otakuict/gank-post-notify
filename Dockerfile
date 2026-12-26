@@ -5,15 +5,16 @@ WORKDIR /app
 
 # The runtime copy depends on this stage, so every image build runs the tests.
 FROM base AS test
-COPY package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 COPY src/ ./src/
 COPY test/ ./test/
 RUN npm test
 
 FROM base AS production
 
-# There are no external dependencies or build steps.
 COPY --from=test /app/package.json ./
+COPY --from=test /app/node_modules/ ./node_modules/
 COPY --from=test /app/src/ ./src/
 
 RUN mkdir -p /app/data && chown node:node /app/data
