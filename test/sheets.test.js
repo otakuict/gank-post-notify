@@ -11,6 +11,7 @@ const trades = (csv) => parseSheetCsv(`Trade list\r\nDate,Group,Full Name,Link,I
 
 test('normalizes URLs for the same tab and refuses other hosts and conflicting gids', () => {
   assert.equal(parseSheetUrl('https://docs.google.com/spreadsheets/d/example/export?gid=123').url, sheetUrl);
+  assert.equal(parseSheetUrl('https://docs.google.com/spreadsheets/u/0/d/example/htmlview#gid=123').url, sheetUrl);
   for (const url of [
     'https://docs.google.com.example.com/spreadsheets/d/example/edit',
     'https://docs.google.com@127.0.0.1/spreadsheets/d/example/edit',
@@ -45,6 +46,8 @@ test('ignores reordering and separates insertions from field updates without uni
   const [added, updated] = formatSheetNotifications(sheetUrl, changes);
   assert.match(added, /เพิ่มแถวใหม่.*\n.*\n.*Dan/);
   assert.match(updated, /Image Count: 3 → 5/);
+  const named = formatSheetNotifications(sheetUrl, changes, ['json', 'pawmpawm']);
+  assert.ok(named.every((message) => message.includes('เจ้าของชีต: json, pawmpawm')));
 });
 
 test('uses a stable ID for edits and leaves uncertain identity changes for review', () => {
@@ -69,8 +72,13 @@ test('registers by URL, preserves the baseline on repeat registration, and gates
       initialize: async () => {},
       find: async (url) => watches.get(url),
       register: async (sheet, rows) => {
-        const watch = { ...sheet, rowCount: rows.length };
+        const watch = { ...sheet, id: 1, names: sheet.name ? [sheet.name] : [], rowCount: rows.length };
         watches.set(sheet.url, watch);
+        return watch;
+      },
+      addName: async (id, name) => {
+        const watch = [...watches.values()].find((item) => item.id === id);
+        if (!watch.names.includes(name)) watch.names.push(name);
         return watch;
       },
       list: async () => [...watches.values()],
@@ -87,13 +95,17 @@ test('registers by URL, preserves the baseline on repeat registration, and gates
   await once(server, 'listening');
   const endpoint = `http://127.0.0.1:${server.address().port}/api/sheets`;
   const headers = { authorization: 'Bearer api-test', 'content-type': 'application/json' };
-  const register = (url) => fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ url }) });
+  const register = (url, name) => fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ url, name }) });
   assert.equal((await fetch(endpoint)).status, 401);
   assert.equal((await register('https://127.0.0.1/')).status, 400);
   assert.equal((await register(sheetUrl)).status, 201);
-  assert.equal((await register(sheetUrl)).status, 200);
+  assert.equal((await register(sheetUrl, '   ')).status, 400);
+  assert.equal((await register(sheetUrl, 'json')).status, 200);
+  assert.equal((await register(sheetUrl, 'pawmpawm')).status, 200);
+  assert.equal((await register(sheetUrl, 'json')).status, 200);
   assert.equal(reads, 1);
   const report = await (await fetch(endpoint, { headers })).json();
   assert.equal(report.intervalMinutes, 15);
   assert.equal(report.sheets[0].rowCount, 1);
+  assert.deepEqual(report.sheets[0].names, ['json', 'pawmpawm']);
 });

@@ -63,7 +63,7 @@ export function createSheetWatcher(env = process.env, dependencies = {}) {
       return { error: message.slice(0, 300) };
     }
     const changes = compareSheetRows(watch.snapshot, snapshot);
-    return { snapshot, messages: formatSheetNotifications(watch.url, changes) };
+    return { snapshot, messages: formatSheetNotifications(watch.url, changes, watch.names) };
   }
 
   async function deliver(text) {
@@ -123,9 +123,16 @@ export function createSheetWatcher(env = process.env, dependencies = {}) {
         try {
           const body = await readBody(request);
           sheet = { url: parseSheetUrl(body?.url).url, headerRow: body.headerRow ?? null };
+          if (body.name !== undefined) {
+            if (typeof body.name !== 'string' || !body.name.trim()
+                || body.name.trim().length > 100 || /[\x00-\x1f\x7f]/.test(body.name)) {
+              throw new Error('name must be a single line of 1 to 100 characters');
+            }
+            sheet.name = body.name.trim();
+          }
           if (sheet.headerRow !== null && (!Number.isInteger(sheet.headerRow)
-              || sheet.headerRow < 1 || sheet.headerRow > 1000)) {
-            throw new Error('headerRow must be an integer between 1 and 1000');
+              || sheet.headerRow < 0 || sheet.headerRow > 1000)) {
+            throw new Error('headerRow must be an integer between 0 and 1000');
           }
         } catch (error) {
           return sendJson(response, 400, { error: error instanceof SyntaxError ? 'Invalid JSON' : error.message });
@@ -147,9 +154,10 @@ export function createSheetWatcher(env = process.env, dependencies = {}) {
           if (watch) return sendJson(response, 201, { sheet: watch });
           watch = await store.find(sheet.url);
         }
-        if (watch.headerRow !== sheet.headerRow) {
+        if (sheet.headerRow !== null && watch.headerRow !== sheet.headerRow) {
           return sendJson(response, 409, { error: 'This tab already has a different headerRow', sheet: watch });
         }
+        if (sheet.name) watch = await store.addName(watch.id, sheet.name);
         return sendJson(response, 200, { sheet: watch });
       } catch (error) {
         console.error('Google Sheets API database error:', errorCode(error));
