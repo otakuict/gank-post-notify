@@ -3,3 +3,4 @@ node_modules/
 data/*.json
 data/*.tmp
 npm-debug.log*
+trader-noti-token.txt

@@ -6,11 +6,13 @@ import { createGankClient, getProfileNickname } from './gank-client.js';
 import { createStateStore, stateFileForCreator } from './state-store.js';
 import { createNotifier } from './notifier.js';
 import { createChecker } from './checker.js';
+import { createSheetWatcher } from './sheets/watcher.js';
 
 // K3s pods have IPv4 egress only. Telegram DNS can return IPv6 first.
 setDefaultResultOrder('ipv4first');
 loadEnvFile();
 const config = loadConfig();
+const sheetWatcher = createSheetWatcher();
 const nicknames = [...new Set(config.profiles.map(getProfileNickname))];
 const client = createGankClient({ timeoutMs: config.requestTimeoutMs });
 const notifier = createNotifier({
@@ -83,6 +85,12 @@ function isLoopback(address) {
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://localhost');
 
+  if (url.pathname === '/api/sheets') {
+    return sheetWatcher
+      ? sheetWatcher.handle(request, response, sendJson)
+      : sendJson(response, 503, { error: 'Google Sheets watcher is not configured' });
+  }
+
   if (request.method === 'GET' && url.pathname === '/health') {
     const profileStatuses = statuses();
     const ok = profileStatuses.every((status) => !status.lastError);
@@ -137,11 +145,16 @@ server.listen(config.port, () => {
 checkAll().catch(() => {});
 const timer = setInterval(() => checkAll().catch(() => {}), config.intervalMs);
 timer.unref();
+sheetWatcher?.start();
 
+let shuttingDown = false;
 function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.info(`${signal} received, shutting down`);
   clearInterval(timer);
-  server.close(() => process.exit(0));
+  const closed = new Promise((resolve) => server.close(resolve));
+  void Promise.allSettled([closed, sheetWatcher?.stop()]).then(() => process.exit(0));
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));

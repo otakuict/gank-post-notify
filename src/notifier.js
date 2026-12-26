@@ -78,6 +78,14 @@ async function postJson(url, payload, { fetchImpl, timeoutMs, targetName, ipv4 =
   }
 }
 
+export function sendTelegramMessage({ token, chatId, text, fetchImpl = fetch, timeoutMs = 15_000 }) {
+  return postJson(
+    `https://api.telegram.org/bot${token}/sendMessage`,
+    { chat_id: chatId, text, link_preview_options: { is_disabled: true } },
+    { fetchImpl, timeoutMs, targetName: 'Telegram', ipv4: true },
+  );
+}
+
 export function createNotifier({
   webhookUrl,
   webhookType = 'generic',
@@ -138,15 +146,13 @@ export function createNotifier({
       if (telegramBotToken && telegramChatId) {
         deliveries.push({
           name: 'telegram',
-          promise: postJson(
-            `https://api.telegram.org/bot${telegramBotToken}/sendMessage`,
-            {
-              chat_id: telegramChatId,
-              text: telegramText(creator, posts, listings),
-              link_preview_options: { is_disabled: true },
-            },
-            { fetchImpl, timeoutMs, targetName: 'Telegram', ipv4: true },
-          ),
+          promise: sendTelegramMessage({
+            token: telegramBotToken,
+            chatId: telegramChatId,
+            text: telegramText(creator, posts, listings),
+            fetchImpl,
+            timeoutMs,
+          }),
         });
       }
 

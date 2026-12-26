@@ -1,0 +1,99 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { compareSheetRows, formatSheetNotifications } from '../src/sheets/changes.js';
+import { fetchSheetRows, parseSheetCsv, parseSheetUrl } from '../src/sheets/source.js';
+import { createSheetWatcher } from '../src/sheets/watcher.js';
+
+const sheetUrl = 'https://docs.google.com/spreadsheets/d/example/edit#gid=123';
+const trades = (csv) => parseSheetCsv(`Trade list\r\nDate,Group,Full Name,Link,Image Count\r\n${csv}`);
+
+test('normalizes URLs for the same tab and refuses other hosts and conflicting gids', () => {
+  assert.equal(parseSheetUrl('https://docs.google.com/spreadsheets/d/example/export?gid=123').url, sheetUrl);
+  for (const url of [
+    'https://docs.google.com.example.com/spreadsheets/d/example/edit',
+    'https://docs.google.com@127.0.0.1/spreadsheets/d/example/edit',
+    'https://docs.google.com/spreadsheets/d/example/edit?gid=2#gid=3',
+  ]) assert.throws(() => parseSheetUrl(url));
+});
+
+test('CSV fetch refuses external redirects and preserves multiline Thai cells', async () => {
+  const rows = await fetchSheetRows({ url: sheetUrl }, {
+    fetchImpl: async () => new Response('ID,Name\r\n1,"ไทย,\nชื่อ"', { headers: { 'Content-Type': 'text/csv' } }),
+  });
+  assert.deepEqual(rows, [{ number: 2, values: { ID: '1', Name: 'ไทย,\nชื่อ' } }]);
+  let calls = 0;
+  await assert.rejects(fetchSheetRows({ url: sheetUrl }, {
+    fetchImpl: async () => {
+      calls += 1;
+      return Response.redirect('https://127.0.0.1/internal');
+    },
+  }), /redirect/);
+  assert.equal(calls, 1);
+});
+
+test('ignores reordering and separates insertions from field updates without unique links', () => {
+  const previous = trades('1,A,Alice,same,3\r\n2,A,Bea,same,2\r\n3,A,Cleo,,9');
+  const current = trades('3,A,Cleo,filled,9\r\n4,A,Dan,,2\r\n2,A,Bea,same,2\r\n1,A,Alice,same,5');
+  const changes = compareSheetRows(previous, current);
+  assert.deepEqual(changes.map(({ type, row, fields }) => [type, row.values['Full Name'], fields]), [
+    ['updated', 'Cleo', [{ column: 'Link', before: '', after: 'filled' }]],
+    ['updated', 'Alice', [{ column: 'Image Count', before: '3', after: '5' }]],
+    ['added', 'Dan', undefined],
+  ]);
+  const [added, updated] = formatSheetNotifications(sheetUrl, changes);
+  assert.match(added, /เพิ่มแถวใหม่.*\n.*\n.*Dan/);
+  assert.match(updated, /Image Count: 3 → 5/);
+});
+
+test('uses a stable ID for edits and leaves uncertain identity changes for review', () => {
+  const previous = parseSheetCsv('ID,Name,Price\n1,Alice,20\n2,Bob,30');
+  const current = parseSheetCsv('ID,Name,Price\n1,Alicia,25\n3,Chris,20');
+  assert.deepEqual(compareSheetRows(previous, current).map(({ type }) => type), ['updated', 'added']);
+  assert.equal(compareSheetRows(trades('1,A,Alice,,3'), trades('2,A,Alice,,3'))[0].type, 'ambiguous');
+  const duplicate = trades('1,A,Alice,same,3\r\n1,A,Alice,same,4');
+  assert.equal(compareSheetRows(duplicate, trades('1,A,Alice,same,3\r\n1,A,Alice,same,5'))[0].type, 'ambiguous');
+});
+
+test('registers by URL, preserves the baseline on repeat registration, and gates the API', async (t) => {
+  const watches = new Map();
+  let reads = 0;
+  const watcher = createSheetWatcher({
+    SHEETS_DATABASE_URL: 'test',
+    SHEETS_TELEGRAM_BOT_TOKEN: 'test',
+    SHEETS_TELEGRAM_CHAT_ID: '-1',
+    SHEETS_API_TOKEN: 'api-test',
+  }, {
+    store: {
+      initialize: async () => {},
+      find: async (url) => watches.get(url),
+      register: async (sheet, rows) => {
+        const watch = { ...sheet, rowCount: rows.length };
+        watches.set(sheet.url, watch);
+        return watch;
+      },
+      list: async () => [...watches.values()],
+    },
+    fetchRows: async () => {
+      reads += 1;
+      return [{ number: 2, values: { ID: '1' } }];
+    },
+  });
+  const server = createServer((req, res) => watcher.handle(req, res, (response, code, body) => {
+    response.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+  })).listen(0, '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, 'listening');
+  const endpoint = `http://127.0.0.1:${server.address().port}/api/sheets`;
+  const headers = { authorization: 'Bearer api-test', 'content-type': 'application/json' };
+  const register = (url) => fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ url }) });
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await register('https://127.0.0.1/')).status, 400);
+  assert.equal((await register(sheetUrl)).status, 201);
+  assert.equal((await register(sheetUrl)).status, 200);
+  assert.equal(reads, 1);
+  const report = await (await fetch(endpoint, { headers })).json();
+  assert.equal(report.intervalMinutes, 15);
+  assert.equal(report.sheets[0].rowCount, 1);
+});

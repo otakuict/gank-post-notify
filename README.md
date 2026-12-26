@@ -29,7 +29,7 @@ copy .env.example .env
 npm start
 ```
 
-ไฟล์ `.env` รองรับเฉพาะ `TELEGRAM_BOT_TOKEN` และ `TELEGRAM_CHAT_ID` โดย `npm start` จะโหลดไฟล์นี้ให้อัตโนมัติ ตัวแปรที่ตั้งไว้ในระบบหรือ container จะมี priority สูงกว่า `.env`
+รัน `npm ci` หลัง clone หรือเมื่อไฟล์ lock เปลี่ยน ก่อนเริ่มด้วย `npm start` หรือไฟล์ `.bat` โปรแกรมจะโหลดค่าบอท Gank และตัวตรวจ Google Sheets จาก `.env` โดยค่าที่ตั้งใน environment หรือ container มีลำดับสูงกว่า `.env`
 
 หากไม่ต้องการใช้ไฟล์ สามารถตั้ง environment variable โดยตรงได้ เช่น:
 
@@ -121,6 +121,22 @@ curl -X POST http://localhost:3005/api/check
 | `requestTimeoutMs` | `15000` | request timeout |
 
 `TELEGRAM_BOT_TOKEN` และ `TELEGRAM_CHAT_ID` รับจาก environment หรือ `.env` ในเครื่อง ต้องตั้งทั้งคู่ หรือเว้นว่างทั้งคู่เพื่อปิด Telegram ในเครื่อง
+
+## ตรวจ Google Sheets
+
+ตัวตรวจใช้ PostgreSQL กลางและ Telegram bot ของตัวเอง ตั้ง `SHEETS_DATABASE_URL`, `SHEETS_TELEGRAM_BOT_TOKEN`, `SHEETS_TELEGRAM_CHAT_ID` และ `SHEETS_API_TOKEN` ใน environment หรือ `.env` สำหรับ K3s ให้เก็บทั้งสี่ค่าใน Secret `gank-post-notify-sheets` แอปจะสร้างตาราง `sheet_watches` และ `sheet_notification_outbox` ในฐานข้อมูลของตัวตรวจเมื่อเริ่มทำงาน
+
+ลงทะเบียนแท็บของชีตสาธารณะด้วย `POST /api/sheets` โดยส่ง `Authorization: Bearer <SHEETS_API_TOKEN>` และ JSON body
+
+```json
+{"url":"https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit#gid=0"}
+```
+
+ใช้ `gid` ของแท็บที่ต้องการ ถ้า URL ไม่มี `gid` แอปจะใช้ `0` สำหรับชีตที่มีข้อความนำหน้าตาราง ส่ง `headerRow` เป็นเลขแถวหัวตารางได้เมื่อจำเป็น เรียก `GET /api/sheets` ด้วย Bearer token เดิมเพื่อดูแท็บที่ลงทะเบียน จำนวนแถว เวลาตรวจล่าสุด และข้อผิดพลาดของการอ่านชีต
+
+การลงทะเบียนครั้งแรกเก็บแถวปัจจุบันเป็นฐาน จากนั้นตรวจทุก 15 นาที การลงทะเบียน URL เดิมซ้ำใช้ฐานเดิม ตัวตรวจส่งข้อความแยกสำหรับแถวใหม่ แถวอัปเดตพร้อมชื่อช่องและค่าก่อน–หลัง และรายการที่จับคู่ไม่ชัดเจน การเรียงแถวใหม่อย่างเดียวไม่สร้างแจ้งเตือน
+
+ถ้าชีตมีคอลัมน์ `ID`, `Record ID` หรือ `Row ID` ให้ใช้ค่าที่ไม่ซ้ำและคงเดิม ชีตซื้อขายที่ไม่มี ID ใช้ `Link` ที่ไม่ซ้ำ หรือ `Full Name` + `Group` + `Date` เมื่อจับคู่ได้หนึ่งแถว หากแถวเดิมหายไปจากชุดข้อมูลที่ยังจับคู่ไม่ได้ รายการที่กำกวมจะถูกส่งเพื่อตรวจสอบ การเปลี่ยนแปลงทั้งหมดเทียบจากค่าที่อ่านได้ใน CSV แต่ละรอบ
 
 ## Production ด้วย Docker
 

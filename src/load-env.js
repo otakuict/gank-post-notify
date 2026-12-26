@@ -1,4 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { SHEETS_ENV_KEYS } from './sheets/settings.js';
+
+const ENV_KEYS = new Set(['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', ...SHEETS_ENV_KEYS]);
 
 function parseValue(raw) {
   const value = raw.trim();
@@ -30,7 +33,7 @@ export function loadEnvFile(filename = '.env') {
     const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
     if (!match) continue;
     const [, key, rawValue] = match;
-    if (!['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID'].includes(key)) continue;
+    if (!ENV_KEYS.has(key)) continue;
     if (process.env[key] === undefined) process.env[key] = parseValue(rawValue);
   }
 }
