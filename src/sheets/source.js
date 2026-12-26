@@ -9,7 +9,7 @@ export function parseSheetUrl(value) {
   } catch {
     throw error;
   }
-  const match = /^\/spreadsheets\/d\/([\w-]+)(?:\/(?:edit|view|export|copy|preview))?\/?$/.exec(url.pathname);
+  const match = /^\/spreadsheets\/(?:u\/\d+\/)?d\/([\w-]+)(?:\/(?:edit|view|htmlview|export|copy|preview))?\/?$/.exec(url.pathname);
   const queryGid = url.searchParams.get('gid');
   const hashGid = new URLSearchParams(url.hash.slice(1)).get('gid');
   const gid = hashGid ?? queryGid ?? '0';
@@ -34,10 +34,10 @@ export function parseSheetCsv(csv, headerRow) {
     const names = row.map((cell) => cell.trim().toLowerCase());
     return ['full name', 'group', 'date', 'link'].every((name) => names.includes(name));
   });
-  const headerIndex = headerRow ? headerRow - 1 : tradeHeader >= 0 ? tradeHeader
+  const headerIndex = headerRow != null ? headerRow - 1 : tradeHeader >= 0 ? tradeHeader
     : records.findIndex((row) => row.some((cell) => cell.trim()));
-  const header = records[headerIndex];
-  if (!header?.some((cell) => cell.trim())) throw new Error('No CSV header found');
+  const header = headerRow === 0 ? [] : records[headerIndex];
+  if (headerRow !== 0 && !header?.some((cell) => cell.trim())) throw new Error('No CSV header found');
 
   const data = records.slice(headerIndex + 1);
   const width = data.reduce((max, row) => Math.max(max, row.length), header.length);
@@ -50,7 +50,7 @@ export function parseSheetCsv(csv, headerRow) {
     used.add(name.toLowerCase());
     return name;
   });
-  const fullNameIndex = headerIndex === tradeHeader
+  const fullNameIndex = tradeHeader >= 0 && headerIndex === tradeHeader
     ? columns.findIndex((name) => name.toLowerCase() === 'full name') : -1;
   return data.flatMap((record, index) => {
     if (fullNameIndex >= 0 ? !record[fullNameIndex]?.trim() : !record.some((cell) => cell.trim())) return [];

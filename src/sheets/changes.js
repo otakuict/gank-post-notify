@@ -2,15 +2,17 @@ const normalized = (value) => value?.trim().replace(/\s+/g, ' ').toLowerCase() |
 
 function identify(row) {
   const values = new Map(Object.entries(row.values).map(([name, value]) => [normalized(name), value]));
-  const fullName = normalized(values.get('full name'));
+  const fullName = normalized(values.get('full name') || values.get('display name') || values.get('data name'));
   const group = normalized(values.get('group'));
-  const date = normalized(values.get('date'));
+  const date = normalized(values.get('date') || values.get('date (yy/mm/dd)'));
+  const member = normalized(values.get('idol') || values.get('member') || values.get('member(s)')
+    || values.get('name') || values.get('artist'));
   return {
     ...row,
     id: values.get('id')?.trim() || values.get('record id')?.trim() || values.get('row id')?.trim() || '',
-    link: values.get('link')?.trim() || '',
+    link: (values.get('link') || values.get('listing url') || values.get('preview link'))?.trim() || '',
     fullName,
-    composite: fullName && group && date ? JSON.stringify([fullName, group, date]) : '',
+    composite: group && date && (fullName || member) ? JSON.stringify([fullName || member, group, date]) : '',
     exact: JSON.stringify([...values].sort(([a], [b]) => a.localeCompare(b))),
   };
 }
@@ -91,16 +93,17 @@ function preview(text, length = 250) {
   return value.length > length ? `${Array.from(value.slice(0, length + 1)).slice(0, length - 1).join('')}…` : value;
 }
 
-export function formatSheetNotifications(url, changes) {
+export function formatSheetNotifications(url, changes, names = []) {
   const messages = [];
+  const owner = names.length ? `\nเจ้าของชีต: ${preview(names.join(', '), 1000)}` : '';
   for (const [type, title] of Object.entries(HEADINGS)) {
     const entries = changes.filter((change) => change.type === type).sort((a, b) => a.row.number - b.row.number);
     if (!entries.length) continue;
-    const header = `${title} (${entries.length})\n${url}`;
+    const header = `${title} (${entries.length})${owner}\n${url}`;
     let message = header;
     for (const { row, fields } of entries) {
       const values = new Map(Object.entries(row.values).map(([name, value]) => [normalized(name), value]));
-      const label = ['full name', 'name', 'title', 'id', 'record id', 'row id']
+      const label = ['full name', 'display name', 'data name', 'name', 'idol', 'member', 'data', 'title', 'id', 'record id', 'row id']
         .map((key) => values.get(key)).find(Boolean) || Object.values(row.values)[0] || '';
       const lines = [`แถว ${row.number} · ${preview(label)}`];
       for (const { column, before, after } of fields ?? []) {
