@@ -110,15 +110,21 @@ const HEADINGS = {
   ambiguous: '⚠️ ตรวจสอบเพิ่มเติม (จับคู่แถวเดิมไม่ได้)',
 };
 
+const CARD_HEADINGS = {
+  added: '🆕 เพิ่มการ์ดใหม่',
+  updated: '✏️ อัปเดตการ์ดเดิม',
+  ambiguous: '⚠️ ตรวจสอบเพิ่มเติม (จับคู่การ์ดเดิมไม่ได้)',
+};
+
 function preview(text, length = 250) {
   const value = text.replace(/\s+/g, ' ');
   return value.length > length ? `${Array.from(value.slice(0, length + 1)).slice(0, length - 1).join('')}…` : value;
 }
 
-export function formatSheetNotifications(url, changes, names = []) {
+export function formatSheetNotifications(url, changes, names = [], { cards = false } = {}) {
   const messages = [];
-  const owner = names.length ? `\nเจ้าของชีต: ${preview(names.join(', '), 1000)}` : '';
-  for (const [type, title] of Object.entries(HEADINGS)) {
+  const owner = names.length ? `\n${cards ? 'เจ้าของเว็บ' : 'เจ้าของชีต'}: ${preview(names.join(', '), 1000)}` : '';
+  for (const [type, title] of Object.entries(cards ? CARD_HEADINGS : HEADINGS)) {
     const entries = changes.filter((change) => change.type === type).sort((a, b) => a.row.number - b.row.number);
     if (!entries.length) continue;
     const header = `${title} (${entries.length})${owner}\n${url}`;
@@ -131,20 +137,23 @@ export function formatSheetNotifications(url, changes, names = []) {
       const details = [
         label, first(['group']), first(['artist', 'idol', 'member', 'member(s)', 'name']),
         first(['vendor', 'seller', 'source', 'shop']), first(['date', 'date (yy/mm/dd)']),
+        ...(cards ? [first(['variant']), values.get('photos') ? `${values.get('photos')} รูป` : ''] : []),
       ].filter(Boolean);
       const parts = [];
       for (const detail of details) {
         if (!parts.some((part) => normalized(part).includes(normalized(detail)))) parts.push(detail);
       }
       const summary = parts.join(' · ') || Object.values(row.values)[0] || '';
-      const lines = [`แถว ${row.number} · ${preview(summary, 400)}`];
+      const lines = cards
+        ? [preview(summary, 400), `${url}#set=${encodeURIComponent(row.values.ID)}`]
+        : [`แถว ${row.number} · ${preview(summary, 400)}`];
       for (const { column, before, after } of fields ?? []) {
         lines.push(`• ${preview(column)}: ${preview(before) || '(ว่าง)'} → ${preview(after) || '(ว่าง)'}`);
       }
       for (const line of lines) {
         if (message.length + line.length + 1 > 4000) {
           messages.push(message);
-          message = `${header}\nแถว ${row.number} (ต่อ)`;
+          message = `${header}\n${cards ? preview(summary, 400) : `แถว ${row.number}`} (ต่อ)`;
         }
         message += `\n${line}`;
       }

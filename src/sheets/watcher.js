@@ -5,9 +5,11 @@ import { compareSheetRows, formatSheetNotifications } from './changes.js';
 import { fetchSheetRows, parseSheetUrl } from './source.js';
 import { SHEETS_ENV_KEYS } from './settings.js';
 import { createSheetStore } from './store.js';
+import { fetchZerionCards, parseZerionUrl, ZERION_SOURCE } from './zerion.js';
 
 const hash = (input) => createHash('sha256').update(input).digest();
 const errorCode = (error) => error.code ?? error.name;
+const SHEET_SOURCE = 'google-sheet';
 
 async function readBody(request) {
   const chunks = [];
@@ -35,6 +37,7 @@ export function createSheetWatcher(env = process.env, dependencies = {}) {
   const {
     store = createSheetStore(databaseUrl),
     fetchRows = fetchSheetRows,
+    fetchCatalog = fetchZerionCards,
     sendMessage = sendTelegramMessage,
   } = dependencies;
   const apiHash = hash(`Bearer ${apiToken}`);
@@ -52,18 +55,19 @@ export function createSheetWatcher(env = process.env, dependencies = {}) {
   }
 
   async function inspect(watch) {
+    const cards = watch.source === ZERION_SOURCE;
     let snapshot;
     try {
-      snapshot = await fetchRows(watch);
-      if (watch.snapshot.length && !snapshot.length) throw new Error('CSV returned no data rows');
+      snapshot = await (cards ? fetchCatalog() : fetchRows(watch));
+      if (watch.snapshot.length && !snapshot.length) throw new Error('Source returned no entries');
     } catch (error) {
       // Do not overwrite a baseline when the export is invalid or temporarily unavailable.
-      const message = error instanceof TypeError ? 'Google Sheets request failed' : error.message;
-      console.warn(`Sheet ${watch.id}: ${message}`);
+      const message = error instanceof TypeError ? 'Source request failed' : error.message;
+      console.warn(`Watch ${watch.id}: ${message}`);
       return { error: message.slice(0, 300) };
     }
     const changes = compareSheetRows(watch.snapshot, snapshot);
-    return { snapshot, messages: formatSheetNotifications(watch.url, changes, watch.names) };
+    return { snapshot, messages: formatSheetNotifications(watch.url, changes, watch.names, { cards }) };
   }
 
   async function deliver(text) {
@@ -110,7 +114,7 @@ export function createSheetWatcher(env = process.env, dependencies = {}) {
       await running;
       await store.close();
     },
-    async handle(request, response, sendJson) {
+    async handle(request, response, sendJson, site = false) {
       if (!timingSafeEqual(hash(request.headers.authorization ?? ''), apiHash)) {
         return sendJson(response, 401, { error: 'A valid bearer token is required' });
       }
@@ -118,20 +122,27 @@ export function createSheetWatcher(env = process.env, dependencies = {}) {
         response.setHeader('Allow', 'GET, POST');
         return sendJson(response, 405, { error: 'Method not allowed' });
       }
-      let sheet;
+      const source = site ? ZERION_SOURCE : SHEET_SOURCE;
+      const collection = site ? 'sites' : 'sheets';
+      const resource = site ? 'site' : 'sheet';
+      let watchConfig;
       if (request.method === 'POST') {
         try {
           const body = await readBody(request);
-          sheet = { url: parseSheetUrl(body?.url).url, headerRow: body.headerRow ?? null };
+          watchConfig = {
+            url: site ? parseZerionUrl(body?.url) : parseSheetUrl(body?.url).url,
+            headerRow: site ? null : body.headerRow ?? null,
+            source,
+          };
           if (body.name !== undefined) {
             if (typeof body.name !== 'string' || !body.name.trim()
                 || body.name.trim().length > 100 || /[\x00-\x1f\x7f]/.test(body.name)) {
               throw new Error('name must be a single line of 1 to 100 characters');
             }
-            sheet.name = body.name.trim();
+            watchConfig.name = body.name.trim();
           }
-          if (sheet.headerRow !== null && (!Number.isInteger(sheet.headerRow)
-              || sheet.headerRow < 0 || sheet.headerRow > 1000)) {
+          const { headerRow } = watchConfig;
+          if (headerRow !== null && (!Number.isInteger(headerRow) || headerRow < 0 || headerRow > 1000)) {
             throw new Error('headerRow must be an integer between 0 and 1000');
           }
         } catch (error) {
@@ -141,24 +152,25 @@ export function createSheetWatcher(env = process.env, dependencies = {}) {
 
       try {
         await prepare();
-        if (!sheet) return sendJson(response, 200, { intervalMinutes: 15, sheets: await store.list() });
-        let watch = await store.find(sheet.url);
+        if (!watchConfig) return sendJson(response, 200, { intervalMinutes: 15, [collection]: await store.list(source) });
+        let watch = await store.find(watchConfig.url);
         if (!watch) {
           let snapshot;
           try {
-            snapshot = await fetchRows(sheet);
+            snapshot = await (site ? fetchCatalog() : fetchRows(watchConfig));
           } catch {
-            return sendJson(response, 422, { error: 'Could not read public CSV for the selected tab and header row' });
+            return sendJson(response, 422, { error: site ? 'Could not read the public Zerion catalog'
+              : 'Could not read public CSV for the selected tab and header row' });
           }
-          watch = await store.register(sheet, snapshot);
-          if (watch) return sendJson(response, 201, { sheet: watch });
-          watch = await store.find(sheet.url);
+          watch = await store.register(watchConfig, snapshot);
+          if (watch) return sendJson(response, 201, { [resource]: watch });
+          watch = await store.find(watchConfig.url);
         }
-        if (sheet.headerRow !== null && watch.headerRow !== sheet.headerRow) {
+        if (watchConfig.headerRow !== null && watch.headerRow !== watchConfig.headerRow) {
           return sendJson(response, 409, { error: 'This tab already has a different headerRow', sheet: watch });
         }
-        if (sheet.name) watch = await store.addName(watch.id, sheet.name);
-        return sendJson(response, 200, { sheet: watch });
+        if (watchConfig.name) watch = await store.addName(watch.id, watchConfig.name);
+        return sendJson(response, 200, { [resource]: watch });
       } catch (error) {
         console.error('Google Sheets API database error:', errorCode(error));
         return sendJson(response, 503, { error: 'Google Sheets storage is unavailable' });
