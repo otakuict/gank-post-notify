@@ -59,6 +59,37 @@ test('uses a stable ID for edits and leaves uncertain identity changes for revie
   assert.equal(compareSheetRows(duplicate, trades('1,A,Alice,same,3\r\n1,A,Alice,same,5'))[0].type, 'ambiguous');
 });
 
+test('matches newly filled sheet cells and reports an unrelated insertion separately from ambiguous replacements', () => {
+  const table = (rows) => parseSheetCsv(`Date,Group,Artist,Event,Vendor,Rating\n${rows}`);
+  const previous = table([
+    '261224,A,,,Studio,',
+    '261224,B,,Night Concert,Store,',
+    ',C,Casey,,Studio,',
+    '261224,D,Drew,Group Concert,Store,',
+    '261224,D,Drew,Group Concert,Store,',
+    '261224,D,Drew,Another Event,Store,',
+    '261224,E,Everest,Seated fourth row,Studio,',
+  ].join('\n'));
+  const current = table([
+    '261224,B,Blake,Night Concert,Store,',
+    '261225,C,Casey,Casey stage,Studio,',
+    '261224,D,Drew,Group Concert v2,Second Store,',
+    '261224,D,Drew,Another Event,Store,',
+    '261225,F,Finn,New concert,Studio,',
+    '261224,E,Everest,Seated fourth row 526,Studio,',
+  ].join('\n'));
+  const changes = compareSheetRows(previous, current);
+  assert.deepEqual(changes.map(({ type, row, fields }) => [type, row.values.Artist, fields?.map((f) => f.column)]), [
+    ['updated', 'Blake', ['Artist']],
+    ['updated', 'Everest', ['Event']],
+    ['updated', 'Casey', ['Date', 'Event']],
+    ['ambiguous', 'Drew', undefined],
+    ['added', 'Finn', undefined],
+  ]);
+  const [added] = formatSheetNotifications(sheetUrl, changes, ['owner']);
+  assert.match(added, /New concert · F · Finn · Studio · 261225/);
+});
+
 test('registers by URL, preserves the baseline on repeat registration, and gates the API', async (t) => {
   const watches = new Map();
   let reads = 0;

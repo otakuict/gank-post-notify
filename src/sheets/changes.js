@@ -7,11 +7,19 @@ function identify(row) {
   const date = normalized(values.get('date') || values.get('date (yy/mm/dd)'));
   const member = normalized(values.get('idol') || values.get('member') || values.get('member(s)')
     || values.get('name') || values.get('artist'));
+  const event = normalized(values.get('event'));
+  const vendor = normalized(values.get('vendor') || values.get('seller') || values.get('source'));
   return {
     ...row,
     id: values.get('id')?.trim() || values.get('record id')?.trim() || values.get('row id')?.trim() || '',
     link: (values.get('link') || values.get('listing url') || values.get('preview link'))?.trim() || '',
     fullName,
+    date,
+    member,
+    event,
+    eventKey: date && group && event ? JSON.stringify([date, group, event]) : '',
+    groupEvent: group && event ? JSON.stringify([group, event]) : '',
+    memberVendor: group && member && vendor ? JSON.stringify([group, member, vendor]) : '',
     composite: group && date && (fullName || member) ? JSON.stringify([fullName || member, group, date]) : '',
     exact: JSON.stringify([...values].sort(([a], [b]) => a.localeCompare(b))),
   };
@@ -37,6 +45,13 @@ function changedCells(old, row) {
   });
 }
 
+function compatibleEventDetails(old, row) {
+  if (old.date && row.date && old.date !== row.date) return false;
+  if (!old.event || !row.event) return Boolean(old.event || row.event);
+  return Boolean(old.date && row.date) && (old.event === row.event
+    || old.event.startsWith(`${row.event} `) || row.event.startsWith(`${old.event} `));
+}
+
 export function compareSheetRows(previousRows, currentRows) {
   const previous = previousRows.map(identify);
   const current = currentRows.map(identify);
@@ -51,9 +66,9 @@ export function compareSheetRows(previousRows, currentRows) {
     unmatchedCurrent.delete(row);
   }
 
-  for (const key of ['id', 'link', 'composite']) {
-    const oldKeys = indexBy(previous, key);
-    const newKeys = indexBy(current, key);
+  for (const key of ['id', 'link', 'eventKey', 'composite', 'memberVendor']) {
+    const oldKeys = indexBy(key === 'memberVendor' ? unmatchedPrevious : previous, key);
+    const newKeys = indexBy(key === 'memberVendor' ? unmatchedCurrent : current, key);
     const oldComposites = key === 'link' ? indexBy(previous, 'composite') : null;
     const newComposites = key === 'link' ? indexBy(current, 'composite') : null;
     for (const row of unmatchedCurrent) {
@@ -61,6 +76,8 @@ export function compareSheetRows(previousRows, currentRows) {
       if (oldMatches?.length !== 1 || newKeys.get(row[key])?.length !== 1) continue;
       const [old] = oldMatches;
       if (!unmatchedPrevious.has(old) || (old.id && row.id && old.id !== row.id)) continue;
+      if (key === 'eventKey' && old.member && row.member && old.member !== row.member) continue;
+      if (key === 'memberVendor' && !compatibleEventDetails(old, row)) continue;
       // Prefer the composite when an apparently reassigned link contradicts it.
       if (key === 'link' && old.composite !== row.composite
           && (oldComposites.has(row.composite) || newComposites.has(old.composite))) continue;
@@ -74,10 +91,15 @@ export function compareSheetRows(previousRows, currentRows) {
   const previousIds = indexBy(previous, 'id');
   const currentIds = indexBy(current, 'id');
   const allMissingRowsHaveId = [...unmatchedPrevious].every((old) => old.id);
+  const evidence = ['eventKey', 'groupEvent', 'composite', 'memberVendor', 'link', 'id']
+    .map((key) => [key, indexBy(unmatchedPrevious, key)]);
   for (const row of unmatchedCurrent) {
     const independentId = row.id && currentIds.get(row.id)?.length === 1 && !previousIds.has(row.id)
       && allMissingRowsHaveId;
-    changes.push({ type: unmatchedPrevious.size && !independentId ? 'ambiguous' : 'added', row });
+    const possibleOld = row.eventKey
+      ? evidence.some(([key, index]) => index.has(row[key]))
+      : unmatchedPrevious.size > 0;
+    changes.push({ type: possibleOld && !independentId ? 'ambiguous' : 'added', row });
   }
   return changes;
 }
@@ -103,9 +125,19 @@ export function formatSheetNotifications(url, changes, names = []) {
     let message = header;
     for (const { row, fields } of entries) {
       const values = new Map(Object.entries(row.values).map(([name, value]) => [normalized(name), value]));
-      const label = ['full name', 'display name', 'data name', 'name', 'idol', 'member', 'data', 'title', 'id', 'record id', 'row id']
-        .map((key) => values.get(key)).find(Boolean) || Object.values(row.values)[0] || '';
-      const lines = [`แถว ${row.number} · ${preview(label)}`];
+      const first = (keys) => keys.map((key) => values.get(key)?.trim()).find(Boolean);
+      const label = first(['full name', 'display name', 'data name', 'event', 'data', 'title'])
+        || first(['artist', 'name', 'idol', 'member', 'member(s)', 'id', 'record id', 'row id']);
+      const details = [
+        label, first(['group']), first(['artist', 'idol', 'member', 'member(s)', 'name']),
+        first(['vendor', 'seller', 'source', 'shop']), first(['date', 'date (yy/mm/dd)']),
+      ].filter(Boolean);
+      const parts = [];
+      for (const detail of details) {
+        if (!parts.some((part) => normalized(part).includes(normalized(detail)))) parts.push(detail);
+      }
+      const summary = parts.join(' · ') || Object.values(row.values)[0] || '';
+      const lines = [`แถว ${row.number} · ${preview(summary, 400)}`];
       for (const { column, before, after } of fields ?? []) {
         lines.push(`• ${preview(column)}: ${preview(before) || '(ว่าง)'} → ${preview(after) || '(ว่าง)'}`);
       }
