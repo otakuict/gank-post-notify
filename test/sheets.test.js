@@ -114,7 +114,7 @@ test('monitors embedded and public API cards and labels their new and updated en
         : new Response(JSON.stringify(newState), { headers: { 'Content-Type': 'application/json' } });
     },
   });
-  assert.deepEqual(paths, ['/', '/api/state']);
+  assert.deepEqual(paths, ['/api/state', '/']);
   assert.deepEqual(cards.map(({ values }) => values.ID), ['1', 'n201', 'n203']);
   const changes = compareSheetRows(parseZerionCatalog(page, oldState), cards);
   const [added, updated] = formatSheetNotifications(ZERION_URL, changes, ['zerion'], { cards: true });
@@ -122,6 +122,27 @@ test('monitors embedded and public API cards and labels their new and updated en
   assert.match(added, /Fourth event · Group D · Artist D · 9 รูป\n.*#set=n203/);
   assert.match(updated, /Photos: 20 → 21/);
   assert.throws(() => parseZerionCatalog(page, { sets: {} }), /no catalog state/);
+});
+
+test('reads Zerion base cards from the public API without fetching the legacy page', async () => {
+  const state = {
+    base: [{ id: 7 }, { id: 19, n: 'Unchanged artist', q: 5 }, { id: 42 }],
+    sets: {
+      b7: { n: 'Edited artist', q: 17 },
+      b42: { h: true },
+      n123: { n: 'New artist', q: 11 },
+    },
+  };
+  const cards = await fetchZerionCards({
+    fetchImpl: async (url) => {
+      assert.equal(url.pathname, '/api/state');
+      return new Response(JSON.stringify(state), { headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  assert.deepEqual(cards.map(({ values }) => [values.ID, values.Name]), [
+    ['7', 'Edited artist'], ['19', 'Unchanged artist'], ['n123', 'New artist'],
+  ]);
+  assert.throws(() => parseZerionCatalog(undefined, { ...state, base: [{ id: 100 }] }), /incomplete base card/);
 });
 
 test('registers by URL, preserves the baseline on repeat registration, and gates the API', async (t) => {

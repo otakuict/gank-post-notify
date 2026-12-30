@@ -27,8 +27,8 @@ function templateLines(html, name) {
 }
 
 function parseCard(id, base, override) {
-  if (override?.h || override?.del) return null;
   const card = { ...base, ...override };
+  if (card.h || card.del) return null;
   const [group, ...variants] = clean(card.g).split('|').map((item) => item.trim());
   const photoCount = Number(card.q);
   const sourceLink = clean(card.sl);
@@ -47,22 +47,36 @@ function parseCard(id, base, override) {
   return { values };
 }
 
-export function parseZerionCatalog(html, state) {
+function parseEmbeddedBase(html) {
   const base = templateLines(html, 'RAW');
   const sources = templateLines(html, 'SRC');
-  const sets = state?.sets;
-  if (!isRecord(sets) || !Object.keys(sets).length) throw new Error('Zerion API returned no catalog state');
-
-  const cards = base.map((line, index) => {
+  return base.map((line, index) => {
     const fields = line.split('|');
     if (fields.length < 6) throw new Error('Zerion page returned an invalid embedded card');
     const [d, n, g, s, q, st] = fields;
-    const id = String(index + 1);
     const encoded = sources[index] ?? '';
     const prefix = SOURCE_PREFIX.get(encoded[0]);
+    return { id: index + 1, d, n, g, s, q, st, sl: prefix ? prefix + encoded.slice(1) : '' };
+  });
+}
+
+export function parseZerionCatalog(html, state) {
+  const sets = state?.sets;
+  if (!isRecord(sets) || !Object.keys(sets).length) throw new Error('Zerion API returned no catalog state');
+  const base = Object.hasOwn(state, 'base') ? state.base : parseEmbeddedBase(html);
+  if (!Array.isArray(base) || !base.length) throw new Error('Zerion API returned no base catalog');
+
+  const ids = new Set();
+  const cards = base.map((card) => {
+    if (!isRecord(card) || !Number.isSafeInteger(card.id) || card.id < 1 || ids.has(card.id)) {
+      throw new Error('Zerion API returned an invalid base card ID');
+    }
+    ids.add(card.id);
+    const id = String(card.id);
     const override = sets[`b${id}`];
     if (override !== undefined && !isRecord(override)) throw new Error('Zerion API returned an invalid card');
-    return parseCard(id, { d, n, g, s, q, st, sl: prefix ? prefix + encoded.slice(1) : '' }, override);
+    if (!override && Object.keys(card).length === 1) throw new Error('Zerion API returned an incomplete base card');
+    return parseCard(id, card, override);
   });
   for (const [id, card] of Object.entries(sets)) {
     if (!/^n[\w-]+$/.test(id)) continue;
@@ -91,9 +105,10 @@ async function getZerionText(path, mime, fetchImpl, signal) {
 
 export async function fetchZerionCards({ fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
   const signal = AbortSignal.timeout(timeoutMs);
-  const [html, payload] = await Promise.all([
-    getZerionText('/', 'text/html', fetchImpl, signal),
-    getZerionText('/api/state', 'application/json', fetchImpl, signal),
-  ]);
-  return parseZerionCatalog(html, JSON.parse(payload));
+  const payload = await getZerionText('/api/state', 'application/json', fetchImpl, signal);
+  const state = JSON.parse(payload);
+  const html = isRecord(state) && !Object.hasOwn(state, 'base')
+    ? await getZerionText('/', 'text/html', fetchImpl, signal)
+    : undefined;
+  return parseZerionCatalog(html, state);
 }
